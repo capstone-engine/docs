@@ -1,0 +1,1 @@
+import{_ as a,o as t,c as s,a2 as i}from"./chunks/framework.C5JNxRdt.js";const u=JSON.parse('{"title":"Capstone","description":"","frontmatter":{},"headers":[],"relativePath":"index.md","filePath":"index.md"}'),n={name:"index.md"};function o(r,e,d,h,c,l){return t(),s("div",null,[...e[0]||(e[0]=[i("",12)])])}const g=a(n,[["render",o]]);export{u as __pageData,g as default};
