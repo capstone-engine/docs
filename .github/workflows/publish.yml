@@ -1,0 +1,108 @@
+name: Publish documentation
+
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-docs
+  cancel-in-progress: false
+
+env:
+  SOURCE: kabeor/Capstone-Engine-Documentation
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.source.outputs.run_id }}
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Find a verified build of the current master commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$SOURCE/commits/master" --jq .sha)
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            published=$(gh api "repos/$GITHUB_REPOSITORY/branches" --jq '.[] | select(.name=="gh-pages") | .commit.sha')
+            if [[ -n "$published" ]]; then
+              message=$(gh api "repos/$GITHUB_REPOSITORY/commits/$published" --jq .commit.message)
+              if [[ "$message" == "docs: publish $SOURCE@$sha" ]]; then
+                echo "Already published $sha"
+                exit 0
+              fi
+            fi
+          fi
+          run_id=$(gh api "repos/$SOURCE/actions/workflows/docs.yml/runs?branch=master&head_sha=$sha&status=success&exclude_pull_requests=true" \
+            | jq -r --arg repo "$SOURCE" --arg sha "$sha" 'first(.workflow_runs[]
+                | select(.head_repository.full_name == $repo and .head_sha == $sha)
+                | select(.event == "push" or .event == "workflow_dispatch")
+                | .id) // empty')
+          if [[ -z "$run_id" ]]; then
+            echo "No successful source build yet for $sha"
+            [[ "$GITHUB_EVENT_NAME" == schedule ]] && exit 0
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: check
+    if: needs.check.outputs.run_id != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: https://www.capstone-engine.org/docs/
+    env:
+      SOURCE_SHA: ${{ needs.check.outputs.sha }}
+    steps:
+      - name: Download the static site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.check.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" --repo "$SOURCE" --name capstone-docs --dir site
+          for prefix in site site/v4 site/v6; do
+            test -s "$prefix/index.html"
+            test -s "$prefix/zh/index.html"
+            test -s "$prefix/requirements.txt"
+          done
+          test ! -e site/.git
+          test ! -e site/.github
+          test ! -e site/CNAME
+          test -z "$(find site -type l -print -quit)"
+          grep -q '/docs/assets/' site/index.html
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+
+      - name: Save the published files on gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git init --quiet --initial-branch=gh-pages site
+          cd site
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          if git ls-remote --exit-code origin refs/heads/gh-pages > /dev/null; then
+            git fetch --depth=1 origin gh-pages
+            git reset --soft FETCH_HEAD
+          fi
+          git add --all
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet --allow-empty -m "docs: publish $SOURCE@$SOURCE_SHA"
+          git push origin HEAD:refs/heads/gh-pages
